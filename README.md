@@ -1,0 +1,158 @@
+# AI Impact Dashboard
+
+**Find out what your AI agents really cost, cut the waste, and prove the savings.**
+
+AI Impact Dashboard is an open-source toolkit for auditing LLM and AI-agent spend. Point an agent at it, run a set of realistic test tasks, and it shows where the tokens go, which of six common cost problems are present, and how much each fix saves, with quality checked before and after.
+
+> **Status:** early design / MVP in progress. This README is the build plan. Contributions and feedback are welcome.
+
+---
+
+## Why
+
+Teams pay for ChatGPT, Copilot, Claude and API usage, but usually cannot answer:
+
+- Who is spending what, on which work?
+- Which step of an agent costs the most?
+- Is the spend paying off, compared with how the work was done before?
+
+Most LLM bills grow quietly through long prompts, repeated context, retries, agent loops and expensive models doing simple jobs. This project makes that visible and measurable.
+
+## The six cost levers it checks
+
+| Lever | What it looks for | Typical fix |
+|---|---|---|
+| **Model routing** | Top-tier models used on short or simple prompts (summaries, sorting, extraction) | Route simple tasks to a smaller, cheaper model |
+| **Prompt caching** | The same long instructions or documents sent again and again | Turn on provider prompt caching |
+| **Context size** | Very large inputs per call, whole documents pasted into prompts | Retrieve only the relevant parts (RAG), trim context |
+| **Batch processing** | Non-urgent calls made in real time | Use the provider's batch API |
+| **Limits and loops** | Agent loops, endless retries, sudden spend spikes | Spend caps per project, retry limits, alerts |
+| **Duplicate tools** | Unused seats, several tools doing the same job | Cancel or consolidate (from invoices and seat data) |
+
+## How it works
+
+```
+ Agent / app ──► LLM proxy (LiteLLM) ──► OpenAI / Anthropic / others
+                     │
+                     ▼ logs every call (tokens, cost, step, latency)
+                 PostgreSQL ◄── usage / invoice import (optional)
+                     │
+          ┌──────────┼──────────────┐
+          ▼          ▼              ▼
+     Detectors   Test harness    FastAPI
+     (6 levers)  (replay A/B)       │
+                                    ▼
+                          SvelteKit dashboard + reports
+```
+
+1. **Capture.** The agent sends its LLM calls through the proxy instead of straight to the provider. Usually this is a one-line change of base URL. Every call is logged with model, tokens, cost, latency and which agent step made it.
+2. **Test environment.** A set of 20-50 realistic tasks is run through the agent to get a repeatable baseline: cost per task and quality per task.
+3. **Detect.** Each of the six levers is an automatic check over the logged calls, producing findings with an estimated monthly saving.
+4. **Replay.** The same tasks are re-run with fixes applied (cheaper model, caching, smaller context). Cost and quality are compared before vs after, so cheaper never silently means worse.
+5. **Report.** A dashboard and monthly report: spend by model, step and day; cost per task; findings; verified savings.
+
+## Stack
+
+| Layer | Tech |
+|---|---|
+| LLM proxy | [LiteLLM](https://github.com/BerriAI/litellm) proxy (Docker), one virtual key per project |
+| Database | PostgreSQL |
+| Backend | Python, FastAPI, background worker |
+| Detectors & harness | Python |
+| Frontend | SvelteKit |
+| Deploy | Railway (proxy, api, worker, web, Postgres as separate services) |
+
+The project builds on existing open-source tooling for capture and focuses on analysis, testing and reporting.
+
+## Components to build
+
+### 1. Proxy (capture)
+- LiteLLM proxy deployed with Docker.
+- One virtual key per client/project so spend is separated automatically.
+- Agents tag each call with a step name via metadata/header (e.g. `step=research`, `step=summarise`) so cost can be broken down per agent step.
+- Success callback posts each call's usage to the backend.
+
+### 2. Database (PostgreSQL)
+- `projects`: client, agent, keys, settings
+- `llm_calls`: timestamp, project, step, model, provider, input / output / cached tokens, cost, latency, status, retry flag, trace id, prompt-prefix hash
+- `baselines`: agreed invoice totals and manual (pre-AI) task times
+- `tasks`, `test_runs`, `task_results`: the test suite and its results
+- `findings`: lever, description, evidence, estimated monthly saving, status
+
+**Privacy by default:** store token counts, costs and hashes of prompt prefixes, not prompt or response text. Full-text logging is opt-in per project.
+
+### 3. Backend (FastAPI)
+- `POST /ingest/call`: receives logged calls from the proxy callback
+- `POST /ingest/usage`: imports provider usage exports / invoice CSVs for teams that will not use the proxy
+- Background worker: runs detectors on a schedule
+- `GET /projects/{id}/summary`, `/findings`, `/runs`, `/report`: serves the dashboard and reports
+- Auth for the dashboard
+
+### 4. Detectors (Python)
+One module per lever, each returning findings with evidence and an estimated saving:
+- `model_routing`: expensive model + short prompt + short output
+- `caching`: repeated long prompt prefixes (same hash, high token count)
+- `context_bloat`: input tokens far above the project median per step
+- `batch`: calls with no latency need (offline / scheduled jobs)
+- `runaway`: loops, repeated retries in one trace, spend spikes vs rolling average
+- `duplicates`: overlapping tools and unused seats (from invoice / seat imports)
+
+### 5. Test harness (the test environment)
+- Tasks defined in YAML: input, expected output or grading rubric
+- Runner that sends each task through the agent via the proxy, then again with a fix applied
+- Quality check: exact / structured match where possible, LLM-as-judge with a rubric otherwise
+- Output per run: cost per task, tokens per task, latency, quality score, and the before-vs-after diff
+
+Example task file:
+
+```yaml
+project: example-agent
+tasks:
+  - id: summarise-email-thread-01
+    input: fixtures/thread_01.txt
+    expected:
+      rubric: "Summary names the deadline, the two parties and the open question."
+  - id: classify-ticket-07
+    input: fixtures/ticket_07.json
+    expected:
+      label: billing
+```
+
+### 6. Frontend (SvelteKit)
+- **Overview:** total spend, spend by model / step / day, cost per task
+- **Findings:** list of issues with £ saving and evidence
+- **Experiments:** before vs after comparison of test runs (cost and quality)
+- **Report:** monthly savings report export (PDF) measured as cost per task against the agreed baseline
+
+## Measuring savings fairly
+
+Savings are measured as **cost per task** against a baseline agreed before any change, multiplied by actual volume. A team that uses AI more does not look like it is spending "more" if each task got cheaper.
+
+```
+monthly saving = (baseline cost per task - current cost per task) x tasks this month
+```
+
+## Roadmap
+
+- [ ] **Week 1:** LiteLLM proxy on Railway, Postgres schema, call logging via callback, first agent connected
+- [ ] **Week 2:** detectors for model routing, caching, context size and runaway loops; basic dashboard
+- [ ] **Week 3:** test harness, A/B replay, quality checks, savings report
+- [ ] Later: usage / invoice importers per provider, batch and duplicate-tool detectors, alerts, multi-tenant auth
+
+## Getting started
+
+Setup instructions will be added as the components land. Planned local setup:
+
+```bash
+git clone https://github.com/acpcareconnectdev-ui/AI-Impact-Dashboard
+cd AI-Impact-Dashboard
+docker compose up        # proxy, api, worker, web, postgres
+```
+
+## Professional audits
+
+Want this run on your own AI tools, with the fixes implemented and savings verified? See the [AI Cost Audit service](https://andreacapera.com/services/ai-cost-audit) by AIStak.
+
+## Author
+
+Built by [Andrea Capera](https://andreacapera.com/) (AIStak).
