@@ -23,11 +23,15 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     output_tokens       integer NOT NULL CHECK (output_tokens >= 0),
     cached_tokens       integer NOT NULL DEFAULT 0 CHECK (cached_tokens >= 0),
     cost_gbp            numeric(12, 6) NOT NULL CHECK (cost_gbp >= 0),
+    cost_usd            numeric(12, 6) CHECK (cost_usd >= 0),     -- original provider currency, when known
     latency_ms          integer,
     status              text NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'error')),
     is_retry            boolean NOT NULL DEFAULT false,
     prompt_prefix_hash  text,                       -- hash of the first N tokens, for the caching detector
-    created_at          timestamptz NOT NULL DEFAULT now()
+    source              text NOT NULL DEFAULT 'proxy',  -- where the row came from: proxy, deck_v4_attempts, deck_v4_telemetry
+    source_id           text,                       -- id in the source system, so imports can be re-run safely
+    created_at          timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (source, source_id)
 );
 
 CREATE INDEX IF NOT EXISTS llm_calls_project_time_idx ON llm_calls (project_id, created_at);

@@ -45,7 +45,7 @@ Most LLM bills grow quietly through long prompts, repeated context, retries, age
                           SvelteKit dashboard + reports
 ```
 
-1. **Capture.** The agent sends its LLM calls through the proxy instead of straight to the provider. Usually this is a one-line change of base URL. Every call is logged with model, tokens, cost, latency and which agent step made it.
+1. **Capture.** Either the agent sends its LLM calls through the proxy (usually a one-line change of base URL), or, when the app already logs its own usage like Deck V4 does, an importer reads those logs. Every call is stored with model, tokens, cost, latency and which agent step made it.
 2. **Test environment.** A set of 20-50 realistic tasks is run through the agent to get a repeatable baseline: cost per task and quality per task.
 3. **Detect.** Each of the six levers is an automatic check over the logged calls, producing findings with an estimated monthly saving.
 4. **Replay.** The same tasks are re-run with fixes applied (cheaper model, caching, smaller context). Cost and quality are compared before vs after, so cheaper never silently means worse.
@@ -194,7 +194,35 @@ export DASHBOARD_TOKEN=change-me INGEST_TOKEN=change-me-too
 uvicorn api.main:app --reload
 ```
 
-The demo project id is `00000000-0000-0000-0000-000000000001`. Demo data is synthetic.
+The demo project is shaped like Deck V4 (id `00000000-0000-0000-0000-000000000004`). Demo numbers are synthetic.
+
+## First project: Deck V4 (Instant Deck)
+
+The first real project audited is Deck V4, an AI deck generator that calls the OpenAI API. Deck V4 already records its own usage, so it needs **no proxy and no code change**: the importer reads it directly, read-only.
+
+| Deck V4 source | What it holds | Becomes |
+|---|---|---|
+| `instant_deck_provider_attempts` (Core DB) | One row per OpenAI request: model, tokens, cost in US cents, attempt number, request kind | One `llm_calls` row per request. `step` = request kind (`generation`, `deterministic_validation_retry`, `render_repair`); retries flagged |
+| `agent_telemetry_events` (AI DB, or Core in `CORE_ONLY_RUNTIME`) | `ai.smart_deck_generation.completed` token totals per run | One `llm_calls` row per Smart Deck run |
+
+A task is one Deck V4 operation or run, so **cost per task = cost per deck generated**. Instant Deck completion telemetry is skipped on purpose because it repeats the provider-attempt totals. Requests with an unknown outcome are skipped until they are reconciled.
+
+```bash
+export DECK_V4_CORE_DATABASE_URL=postgresql://readonly@.../deck_core   # use a read-only database user
+export DECK_V4_AI_DATABASE_URL=postgresql://readonly@.../deck_ai       # optional, defaults to Core
+export USD_TO_GBP=0.79                                                 # the rate you report savings at
+
+python -m importers.deck_v4 --project-id <dashboard project uuid> --since 2026-11-01 --dry-run
+python -m importers.deck_v4 --project-id <dashboard project uuid> --since 2026-11-01
+```
+
+The import is idempotent (`UNIQUE (source, source_id)`), so it can run on a schedule. Both the GBP cost and the original USD cost are stored.
+
+What the Deck V4 data lets the detectors find:
+- **Retries and repairs:** the share of spend on `deterministic_validation_retry` and `render_repair` requests, which are second payments for the same deck
+- **Context size:** input tokens per generation request
+- **Model choice:** which requests run on the most expensive model
+- **Caching:** Deck V4 does not record cached tokens yet; adding `usage.input_tokens_details.cached_tokens` to the attempt row would make this measurable
 
 ## Professional audits
 
