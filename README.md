@@ -139,15 +139,62 @@ monthly saving = (baseline cost per task - current cost per task) x tasks this m
 - [ ] **Week 3:** test harness, A/B replay, quality checks, savings report
 - [ ] Later: usage / invoice importers per provider, batch and duplicate-tool detectors, alerts, multi-tenant auth
 
-## Getting started
+## Data contracts (SQL views)
 
-Setup instructions will be added as the components land. Planned local setup:
+The dashboard, the API and any BI tool (Power BI, Tableau) read **views only**, never the raw tables. The views in [`db/views.sql`](db/views.sql) are the contract: tables can change underneath as long as these columns stay stable.
+
+| View | Feeds | Key columns |
+|---|---|---|
+| `v_project_summary` | Headline cards (last 30 days) | `spend_30d_gbp`, `cost_per_task_gbp`, `baseline_cost_per_task_gbp`, `saving_30d_gbp`, `latest_pass_rate_pct`, `open_findings_saving_gbp` |
+| `v_spend_daily` | Spend over time | `day`, `spend_gbp`, `calls`, `tasks`, tokens, `retries`, `errors` |
+| `v_spend_by_step` | Spend by agent step | `day`, `step`, `spend_gbp`, `calls`, `retries` |
+| `v_spend_by_model` | Spend by model | `day`, `provider`, `model`, `spend_gbp` |
+| `v_current_baseline` | Savings maths | `cost_per_task_gbp` of the latest agreed baseline |
+| `v_test_run_summary` | Before vs after panel | `label`, `cost_per_task_gbp`, `avg_quality`, `pass_rate_pct` |
+| `v_findings` | Findings list | `lever`, `title`, `est_monthly_saving_gbp`, `status`, `evidence_calls` |
+
+A "task" is `task_id` when the agent sends one, otherwise the `trace_id`.
+
+## API (FastAPI)
+
+Read endpoints need `Authorization: Bearer $DASHBOARD_TOKEN`; ingest needs `Bearer $INGEST_TOKEN`.
+
+| Method | Path | Returns |
+|---|---|---|
+| `GET` | `/health` | Database check |
+| `GET` | `/projects` | Projects |
+| `GET` | `/projects/{id}/summary` | Headline cards |
+| `GET` | `/projects/{id}/spend/daily?from=&to=` | Daily spend (defaults to last 30 days) |
+| `GET` | `/projects/{id}/spend/by-step?from=&to=` | Spend and share per agent step |
+| `GET` | `/projects/{id}/spend/by-model?from=&to=` | Spend per model |
+| `GET` | `/projects/{id}/findings?status=` | Findings, biggest saving first |
+| `PATCH` | `/findings/{id}` | Update finding status (`open`, `accepted`, `fixed`, `dismissed`) |
+| `GET` | `/findings/{id}/calls` | Drill-down: the logged calls that prove a finding |
+| `GET` | `/projects/{id}/runs` | Test runs |
+| `GET` | `/projects/{id}/runs/compare?before=&after=` | Cost and quality change between two runs |
+| `POST` | `/ingest/call` | Log one LLM call (from the proxy callback) |
+
+Interactive docs are at `/docs` once the API is running.
+
+## Getting started
 
 ```bash
 git clone https://github.com/acpcareconnectdev-ui/AI-Impact-Dashboard
 cd AI-Impact-Dashboard
-docker compose up        # proxy, api, worker, web, postgres
+
+createdb ai_impact
+psql ai_impact -f db/schema.sql -f db/views.sql
+psql ai_impact -f db/seed_demo.sql      # optional: synthetic demo data
+
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+export DATABASE_URL=postgresql://localhost:5432/ai_impact
+export DASHBOARD_TOKEN=change-me INGEST_TOKEN=change-me-too
+uvicorn api.main:app --reload
 ```
+
+The demo project id is `00000000-0000-0000-0000-000000000001`. Demo data is synthetic.
 
 ## Professional audits
 
