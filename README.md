@@ -156,3 +156,7 @@ Want this run on your own AI tools, with the fixes implemented and savings verif
 ## Author
 
 Built by [Andrea Capera](https://andreacapera.com/) (AIStak).
+
+## License
+
+[MIT](LICENSE) © 2026 Andrea Capera. Free to use, modify and ship in commercial products, as long as the copyright notice is kept.
